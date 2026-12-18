@@ -13,6 +13,7 @@ interface PdfPreviewProps {
   sides?: "single" | "double"
   pagesPerSheet: PagesPerSheet
   orientation: SheetOrientation
+  compact?: boolean
   onPageCount?: (count: number) => void
 }
 
@@ -23,6 +24,7 @@ export function PdfPreview({
   sides = "single",
   pagesPerSheet,
   orientation,
+  compact = false,
   onPageCount,
 }: PdfPreviewProps) {
   const [totalPages, setTotalPages] = useState(0)
@@ -35,12 +37,10 @@ export function PdfPreview({
   const isPdf = fileName.toLowerCase().endsWith(".pdf")
   const totalSheets = Math.max(1, Math.ceil(totalPages / pagesPerSheet))
 
-  // Reset sheet index when file or pagesPerSheet changes
   useEffect(() => {
     setSheetIndex(0)
   }, [file, pagesPerSheet])
 
-  // Close zoom modal on Escape
   useEffect(() => {
     if (!zoomed) return
     function onKey(e: KeyboardEvent) {
@@ -80,7 +80,6 @@ export function PdfPreview({
 
         for (let i = startPage; i <= endPage; i++) {
           const page = await doc.getPage(i)
-          // Crisp Retina scale so text & diagrams are genuinely readable
           const viewport = page.getViewport({ scale: 1.5 })
           const canvas = document.createElement("canvas")
           canvas.width = viewport.width
@@ -109,20 +108,6 @@ export function PdfPreview({
     }
   }, [file, isPdf, pagesPerSheet, sheetIndex])
 
-  if (!isPdf) {
-    return (
-      <div className="flex h-48 flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center">
-        <FileText className="size-7 text-slate-400" />
-        <div className="max-w-full truncate text-xs font-medium text-slate-700">
-          {fileName}
-        </div>
-        <p className="text-[11px] text-slate-500">
-          Se convierte automáticamente a PDF al enviar
-        </p>
-      </div>
-    )
-  }
-
   const sheetContent = (isModal: boolean) => (
     <div
       className={cn(
@@ -131,7 +116,7 @@ export function PdfPreview({
         isModal
           ? orientation === "landscape"
             ? "aspect-[297/210] w-full max-w-3xl"
-            : "aspect-[210/297] h-[78vh] max-h-[760px]"
+            : "aspect-[210/297] h-[75vh] max-h-[720px]"
           : orientation === "landscape"
             ? "aspect-[297/210] w-full max-w-[360px]"
             : "aspect-[210/297] w-full max-w-[250px]"
@@ -163,12 +148,140 @@ export function PdfPreview({
     </div>
   )
 
+  const zoomModal = zoomed ? (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Vista previa ampliada"
+      onClick={() => setZoomed(false)}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative flex w-full max-w-4xl flex-col items-center gap-3"
+      >
+        <button
+          type="button"
+          onClick={() => setZoomed(false)}
+          aria-label="Cerrar vista ampliada"
+          className="self-end rounded-full bg-white/95 p-2 text-slate-800 shadow-md hover:bg-white cursor-pointer"
+        >
+          <X className="size-4" />
+        </button>
+        {sheetContent(true)}
+        {totalPages > 0 && (
+          <div className="flex items-center gap-3 text-xs text-white">
+            <button
+              type="button"
+              disabled={sheetIndex === 0}
+              onClick={() => setSheetIndex((s) => Math.max(0, s - 1))}
+              className="rounded-lg bg-white/15 px-3 py-1.5 disabled:opacity-40 cursor-pointer"
+            >
+              Anterior
+            </button>
+            <span className="tabular-nums">
+              Cara {sheetIndex + 1} de {totalSheets} · {color === "bw" ? "Negro" : "Color"}
+            </span>
+            <button
+              type="button"
+              disabled={sheetIndex >= totalSheets - 1}
+              onClick={() => setSheetIndex((s) => Math.min(totalSheets - 1, s + 1))}
+              className="rounded-lg bg-white/15 px-3 py-1.5 disabled:opacity-40 cursor-pointer"
+            >
+              Siguiente
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null
+
+  // Compact mobile strip: live thumbnail + 1-tap full-screen expand
+  if (compact) {
+    return (
+      <>
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => isPdf && pageImages.length > 0 && setZoomed(true)}
+              aria-label="Ampliar vista previa"
+              className="relative flex h-16 w-12 shrink-0 items-center justify-center overflow-hidden rounded-md border border-slate-300 bg-white shadow-xs cursor-pointer"
+            >
+              {loading ? (
+                <Loader2 className="size-4 animate-spin text-[#053b34]" />
+              ) : isPdf && pageImages.length > 0 ? (
+                <div
+                  className={cn(
+                    "grid h-full w-full gap-0.5 p-0.5",
+                    pagesPerSheet === 1 && "grid-cols-1",
+                    pagesPerSheet === 2 &&
+                      (orientation === "landscape" ? "grid-cols-2" : "grid-rows-2"),
+                    pagesPerSheet === 4 && "grid-cols-2 grid-rows-2",
+                    color === "bw" && "grayscale contrast-105"
+                  )}
+                >
+                  {pageImages.map((src, idx) => (
+                    <img
+                      key={idx}
+                      src={src}
+                      alt={`Miniatura ${idx + 1}`}
+                      className="h-full w-full object-contain"
+                    />
+                  ))}
+                </div>
+              ) : (
+                <FileText className="size-5 text-slate-400" />
+              )}
+            </button>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-900">
+                Vista previa en vivo
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {color === "bw" ? "Negro" : "Color"} ·{" "}
+                {sides === "double" ? "Doble cara" : "Una cara"} ·{" "}
+                {pagesPerSheet === 1 ? "1 pág/hoja" : `${pagesPerSheet} en 1`}
+              </div>
+            </div>
+          </div>
+
+          {isPdf && pageImages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setZoomed(true)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-[#053b34] shadow-xs cursor-pointer"
+            >
+              <Expand className="size-3.5" />
+              Ver grande
+            </button>
+          )}
+        </div>
+        {zoomModal}
+      </>
+    )
+  }
+
+  if (!isPdf) {
+    return (
+      <div className="flex h-48 flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center">
+        <FileText className="size-7 text-slate-400" />
+        <div className="max-w-full truncate text-xs font-medium text-slate-700">
+          {fileName}
+        </div>
+        <p className="text-[11px] text-slate-500">
+          Se convierte automáticamente a PDF al enviar
+        </p>
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-2.5">
       <div className="group relative flex min-h-[260px] items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 p-3">
         {loading ? (
           <div className="flex flex-col items-center gap-2 text-xs text-slate-500">
-            <Loader2 className="size-5 animate-spin text-[#0f766e]" />
+            <Loader2 className="size-5 animate-spin text-[#053b34]" />
             <span>Cargando vista previa...</span>
           </div>
         ) : error || pageImages.length === 0 ? (
@@ -188,7 +301,6 @@ export function PdfPreview({
                   : "w-full max-w-[250px]"
               )}
             >
-              {/* Subtle stacked sheet effect when Doble cara is active */}
               {sides === "double" && (
                 <div
                   aria-hidden="true"
@@ -205,7 +317,6 @@ export function PdfPreview({
         )}
       </div>
 
-      {/* Sheet Paginator */}
       {totalPages > 0 && !loading && !error && (
         <div className="flex items-center justify-between text-xs text-slate-500">
           <button
@@ -232,35 +343,7 @@ export function PdfPreview({
         </div>
       )}
 
-      {/* Clean Zoom Lightbox Modal */}
-      {zoomed && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Vista previa ampliada"
-          onClick={() => setZoomed(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative flex w-full max-w-4xl flex-col items-center gap-3"
-          >
-            <button
-              type="button"
-              onClick={() => setZoomed(false)}
-              aria-label="Cerrar vista ampliada"
-              className="self-end rounded-full bg-white/95 p-2 text-slate-800 shadow-md hover:bg-white cursor-pointer"
-            >
-              <X className="size-4" />
-            </button>
-            {sheetContent(true)}
-            <p className="text-xs text-white/80">
-              {fileName} · Cara {sheetIndex + 1} de {totalSheets} ·{" "}
-              {color === "bw" ? "Negro" : "Color"}
-            </p>
-          </div>
-        </div>
-      )}
+      {zoomModal}
     </div>
   )
 }

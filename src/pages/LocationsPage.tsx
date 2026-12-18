@@ -44,6 +44,7 @@ import {
   SupportedFormats,
 } from "@/components/ui/supported-formats"
 import { TurnstileWidget } from "@/components/ui/turnstile-widget"
+import { usePendingFiles } from "@/lib/pending-files"
 import { cn } from "@/lib/utils"
 
 interface ApiLocation {
@@ -79,7 +80,8 @@ interface PrintFileItem {
   pagesPerSheet: PagesPerSheet
   orientation: SheetOrientation
   printAll: boolean
-  pageRange: string
+  fromPage: number
+  toPage: number
   copies: number
 }
 
@@ -164,30 +166,10 @@ function mapApiLocation(api: ApiLocation): StoreLocation | null {
   }
 }
 
-function countPagesInRange(range: string, maxPages: number): number {
-  const parts = range.split(",").map((s) => s.trim()).filter(Boolean)
-  if (parts.length === 0) return maxPages
-  const unique = new Set<number>()
-  for (const part of parts) {
-    if (part.includes("-")) {
-      const [aStr, bStr] = part.split("-")
-      const a = Math.max(1, Math.min(maxPages, Number(aStr) || 1))
-      const b = Math.max(1, Math.min(maxPages, Number(bStr) || maxPages))
-      const start = Math.min(a, b)
-      const end = Math.max(a, b)
-      for (let i = start; i <= end; i++) unique.add(i)
-    } else {
-      const n = Number(part)
-      if (Number.isInteger(n) && n >= 1 && n <= maxPages) unique.add(n)
-    }
-  }
-  return unique.size > 0 ? unique.size : maxPages
-}
-
 function calcFilePricing(item: PrintFileItem) {
-  const effectivePages = item.printAll
-    ? item.pages
-    : countPagesInRange(item.pageRange, item.pages)
+  const safeFrom = Math.max(1, Math.min(item.pages, item.fromPage))
+  const safeTo = Math.max(safeFrom, Math.min(item.pages, item.toPage))
+  const effectivePages = item.printAll ? item.pages : safeTo - safeFrom + 1
   const printedFaces = Math.ceil(effectivePages / item.pagesPerSheet)
   const physicalSheets =
     item.sides === "double" ? Math.ceil(printedFaces / 2) : printedFaces
@@ -200,6 +182,7 @@ export function LocationsPage() {
   const { slug } = useParams<{ slug?: string }>()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
+  const { pendingUpload, setPendingUpload } = usePendingFiles()
 
   const defaultColor: "bw" | "color" =
     searchParams.get("color") === "color" ? "color" : "bw"
@@ -228,6 +211,30 @@ export function LocationsPage() {
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
   const [customerName, setCustomerName] = useState("")
   const [orderSent, setOrderSent] = useState(false)
+
+  // Carry over any file uploaded on Home (/) straight into Step 2 once a store is chosen
+  useEffect(() => {
+    if (step !== 2 || !pendingUpload) return
+    const carriedPages = pendingUpload.pages ?? 1
+    const carried: PrintFileItem = {
+      id: `home-${pendingUpload.file.name}-${Date.now()}`,
+      file: pendingUpload.file,
+      name: pendingUpload.file.name,
+      sizeKb: Math.max(1, Math.round(pendingUpload.file.size / 1024)),
+      pages: carriedPages,
+      color: defaultColor,
+      sides: defaultSides,
+      pagesPerSheet: defaultPps,
+      orientation: defaultPps === 2 ? "landscape" : "portrait",
+      printAll: true,
+      fromPage: 1,
+      toPage: carriedPages,
+      copies: 1,
+    }
+    setFiles((prev) => [carried, ...prev])
+    setPreviewFileId(carried.id)
+    setPendingUpload(null)
+  }, [step, pendingUpload, defaultColor, defaultSides, defaultPps, setPendingUpload])
 
   useEffect(() => {
     let cancelled = false
@@ -332,7 +339,8 @@ export function LocationsPage() {
       pagesPerSheet: defaultPps,
       orientation: defaultPps === 2 ? "landscape" : "portrait",
       printAll: true,
-      pageRange: "",
+      fromPage: 1,
+      toPage: 1,
       copies: 1,
     }))
     setFiles((prev) => [...prev, ...next])
@@ -713,6 +721,24 @@ export function LocationsPage() {
                           </div>
                         </div>
 
+                        {/* Compact Live Preview Strip ONLY on Mobile (< lg) */}
+                        <div className="lg:hidden">
+                          <PdfPreview
+                            file={item.file}
+                            fileName={item.name}
+                            color={item.color}
+                            sides={item.sides}
+                            pagesPerSheet={item.pagesPerSheet}
+                            orientation={item.orientation}
+                            compact
+                            onPageCount={(pages) => {
+                              if (item.pages !== pages) {
+                                updateFile(item.id, { pages, fromPage: 1, toPage: pages })
+                              }
+                            }}
+                          />
+                        </div>
+
                         {/* Color & Caras */}
                         <PrintOptionPickers
                           color={item.color}
@@ -736,84 +762,146 @@ export function LocationsPage() {
                           }
                         />
 
-                        {/* Imprimir todo + Copias */}
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                          <div className="flex flex-wrap items-center gap-3">
-                            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
-                              <input
-                                type="checkbox"
-                                checked={item.printAll}
-                                onChange={(e) =>
-                                  updateFile(item.id, { printAll: e.target.checked })
-                                }
-                                className="size-4 rounded border-slate-300 accent-[#0f766e]"
-                              />
-                              <span>Imprimir todo</span>
-                            </label>
-
-                            {!item.printAll && (
-                              <Input
-                                value={item.pageRange}
-                                onChange={(e) =>
-                                  updateFile(item.id, { pageRange: e.target.value })
-                                }
-                                placeholder={`Ej: 1-${Math.min(10, item.pages)}`}
-                                className="h-8 w-32 text-xs"
-                              />
-                            )}
-
-                            {files.length >= 2 && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  applySettingsToAll(item)
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-[#053b34] transition-colors hover:border-[#053b34]/40 hover:bg-[#ecfbf5] cursor-pointer"
-                              >
-                                {appliedAllFromId === item.id ? (
-                                  <>
-                                    <Check className="size-3.5 text-emerald-600" />
-                                    Aplicado a {files.length}
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="size-3.5" />
-                                    Aplicar a todos ({files.length})
-                                  </>
-                                )}
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-2 text-xs">
-                            <span className="text-slate-500">Copias</span>
-                            <div className="flex h-8 items-center rounded-lg border border-slate-200 bg-white px-1.5">
+                        {/* Foolproof Page Range (Todas vs Desde/Hasta) + Copias + Aplicar a todos */}
+                        <div className="space-y-3 border-t border-slate-100 pt-3">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-xs">
                               <button
                                 type="button"
                                 onClick={() =>
                                   updateFile(item.id, {
-                                    copies: Math.max(1, item.copies - 1),
+                                    printAll: true,
+                                    fromPage: 1,
+                                    toPage: item.pages,
                                   })
                                 }
-                                className="rounded p-1 hover:bg-slate-100 cursor-pointer"
+                                className={cn(
+                                  "rounded-md px-2.5 py-1 transition-colors cursor-pointer",
+                                  item.printAll
+                                    ? "bg-white font-semibold text-[#053b34] shadow-xs"
+                                    : "font-medium text-slate-600"
+                                )}
                               >
-                                <Minus className="size-3.5" />
+                                Todas (1–{item.pages})
                               </button>
-                              <span className="w-6 text-center font-semibold tabular-nums">
-                                {item.copies}
-                              </span>
                               <button
                                 type="button"
                                 onClick={() =>
-                                  updateFile(item.id, { copies: item.copies + 1 })
+                                  updateFile(item.id, {
+                                    printAll: false,
+                                    fromPage: item.fromPage || 1,
+                                    toPage: item.toPage || item.pages,
+                                  })
                                 }
-                                className="rounded p-1 hover:bg-slate-100 cursor-pointer"
+                                className={cn(
+                                  "rounded-md px-2.5 py-1 transition-colors cursor-pointer",
+                                  !item.printAll
+                                    ? "bg-white font-semibold text-[#053b34] shadow-xs"
+                                    : "font-medium text-slate-600"
+                                )}
                               >
-                                <Plus className="size-3.5" />
+                                Elegir páginas
                               </button>
                             </div>
+
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className="text-slate-500">Copias</span>
+                              <div className="flex h-8 items-center rounded-lg border border-slate-200 bg-white px-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateFile(item.id, {
+                                      copies: Math.max(1, item.copies - 1),
+                                    })
+                                  }
+                                  className="rounded p-1 hover:bg-slate-100 cursor-pointer"
+                                >
+                                  <Minus className="size-3.5" />
+                                </button>
+                                <span className="w-6 text-center font-semibold tabular-nums">
+                                  {item.copies}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateFile(item.id, { copies: item.copies + 1 })
+                                  }
+                                  className="rounded p-1 hover:bg-slate-100 cursor-pointer"
+                                >
+                                  <Plus className="size-3.5" />
+                                </button>
+                              </div>
+                            </div>
                           </div>
+
+                          {!item.printAll && (
+                            <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
+                              <label className="inline-flex items-center gap-1.5 text-slate-600">
+                                <span>Desde pág</span>
+                                <Input
+                                  type="number"
+                                  min={1}
+                                  max={item.pages}
+                                  value={item.fromPage}
+                                  onChange={(e) => {
+                                    const nextFrom = Math.max(
+                                      1,
+                                      Math.min(item.pages, Number(e.target.value) || 1)
+                                    )
+                                    updateFile(item.id, {
+                                      fromPage: nextFrom,
+                                      toPage: Math.max(nextFrom, item.toPage),
+                                    })
+                                  }}
+                                  className="h-8 w-16 px-2 text-center text-xs tabular-nums"
+                                />
+                              </label>
+                              <label className="inline-flex items-center gap-1.5 text-slate-600">
+                                <span>hasta</span>
+                                <Input
+                                  type="number"
+                                  min={item.fromPage}
+                                  max={item.pages}
+                                  value={item.toPage}
+                                  onChange={(e) => {
+                                    const nextTo = Math.max(
+                                      item.fromPage,
+                                      Math.min(item.pages, Number(e.target.value) || item.pages)
+                                    )
+                                    updateFile(item.id, { toPage: nextTo })
+                                  }}
+                                  className="h-8 w-16 px-2 text-center text-xs tabular-nums"
+                                />
+                              </label>
+                              <span className="ml-auto font-medium text-[#053b34] tabular-nums">
+                                {stats.effectivePages}{" "}
+                                {stats.effectivePages === 1 ? "pág" : "págs"}
+                              </span>
+                            </div>
+                          )}
+
+                          {files.length >= 2 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                applySettingsToAll(item)
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-[#053b34] transition-colors hover:border-[#053b34]/40 hover:bg-[#ecfbf5] cursor-pointer"
+                            >
+                              {appliedAllFromId === item.id ? (
+                                <>
+                                  <Check className="size-3.5 text-emerald-600" />
+                                  Aplicado a {files.length} archivos
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="size-3.5" />
+                                  Aplicar a todos ({files.length})
+                                </>
+                              )}
+                            </button>
+                          )}
                         </div>
                       </Card>
                     )
@@ -822,8 +910,8 @@ export function LocationsPage() {
               )}
             </div>
 
-            {/* RIGHT (5 cols — STICKY PREVIEW + ANIMATED PRICE SUMMARY) */}
-            <aside className="space-y-4 lg:sticky lg:top-20 lg:col-span-5">
+            {/* RIGHT (5 cols — DESKTOP ONLY STICKY PREVIEW + SUMMARY) */}
+            <aside className="hidden space-y-4 lg:sticky lg:top-20 lg:col-span-5 lg:block">
               <Card className="p-5 space-y-4 shadow-sm">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-900">
@@ -849,7 +937,11 @@ export function LocationsPage() {
                     orientation={previewFile.orientation}
                     onPageCount={(pages) => {
                       if (previewFile.pages !== pages) {
-                        updateFile(previewFile.id, { pages })
+                        updateFile(previewFile.id, {
+                          pages,
+                          fromPage: 1,
+                          toPage: pages,
+                        })
                       }
                     }}
                   />
@@ -894,6 +986,28 @@ export function LocationsPage() {
               </Card>
             </aside>
           </div>
+
+          {/* STICKY MOBILE BOTTOM CHECKOUT BAR (< lg) */}
+          {files.length > 0 && (
+            <div className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-lg backdrop-blur-sm lg:hidden">
+              <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
+                <div>
+                  <div className="text-[11px] text-slate-500">
+                    {files.length} {files.length === 1 ? "archivo" : "archivos"} ·{" "}
+                    {orderTotals.sheets} {orderTotals.sheets === 1 ? "hoja" : "hojas"}
+                  </div>
+                  <AnimatedPrice
+                    value={orderTotals.total}
+                    className="text-lg font-bold text-slate-950"
+                  />
+                </div>
+                <Button type="button" size="lg" onClick={() => setStep(3)}>
+                  Continuar
+                  <ArrowRight className="size-4" />
+                </Button>
+              </div>
+            </div>
+          )}
         </main>
       )}
 
